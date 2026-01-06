@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Formine - 智能知识库助手</title>
+    
+    <link rel="manifest" href='data:application/manifest+json;charset=utf-8,{"name":"Formine","short_name":"Formine","start_url":".","display":"standalone","background_color":"#ffffff","theme_color":"#000000","icons":[{"src":"https://api.iconify.design/heroicons:cube-transparent.svg?color=%23000000","sizes":"192x192","type":"image/svg+xml"}]}'>
+    <meta name="theme-color" content="#000000">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        gray: { 50: '#f9fafb', 100: '#f3f4f6', 200: '#e5e7eb', 300: '#d1d5db', 400: '#9ca3af', 500: '#6b7280', 600: '#4b5563', 700: '#374151', 800: '#1f2937', 900: '#111827', 950: '#030712' },
+                    },
+                    fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
+                }
+            }
+        }
+    </script>
+    <style>
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #e5e7eb; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #d1d5db; }
+        .tiptap { outline: none; min-height: 300px; padding-bottom: 100px; }
+        .tiptap h1 { font-size: 1.875rem; font-weight: 700; margin-top: 1.5em; margin-bottom: 0.5em; }
+        .tiptap h2 { font-size: 1.5rem; font-weight: 600; margin-top: 1.2em; margin-bottom: 0.5em; }
+        .tiptap ul { list-style-type: disc; padding-left: 1.5em; margin: 1em 0; }
+        .tiptap ol { list-style-type: decimal; padding-left: 1.5em; margin: 1em 0; }
+        .tiptap blockquote { border-left: 3px solid #e5e7eb; padding-left: 1em; color: #6b7280; font-style: italic; }
+        .glass-panel { background: rgba(255, 255, 255, 0.8); backdrop-filter: blur(12px); border-bottom: 1px solid rgba(0,0,0,0.05); }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-900 h-screen overflow-hidden selection:bg-gray-200 selection:text-black">
+    <div id="root"></div>
+
+    <script type="module">
+        import React, { useState, useEffect, useCallback, useRef } from 'https://esm.sh/react@18.2.0';
+        import ReactDOM from 'https://esm.sh/react-dom@18.2.0/client';
+        import { create } from 'https://esm.sh/zustand@4.5.0';
+        import { persist } from 'https://esm.sh/zustand@4.5.0/middleware';
+        import { get, set, del } from 'https://esm.sh/idb-keyval@6.2.1';
+        import { format, formatDistanceToNow } from 'https://esm.sh/date-fns@3.3.1';
+        import { zhCN } from 'https://esm.sh/date-fns@3.3.1/locale';
+        import { nanoid } from 'https://esm.sh/nanoid@5.0.4';
+        
+        import { 
+            BookOpen, Plus, Sparkles, Sidebar, Settings, 
+            ChevronRight, ChevronDown, Trash2, Save, 
+            CheckCircle, Brain, LayoutTemplate, FileText, 
+            Search, X, Loader2, Share2, Server
+        } from 'https://esm.sh/lucide-react@0.330.0';
+
+        import { EditorContent, useEditor } from 'https://esm.sh/@tiptap/react@2.2.3';
+        import StarterKit from 'https://esm.sh/@tiptap/starter-kit@2.2.3';
+        import TaskList from 'https://esm.sh/@tiptap/extension-task-list@2.2.3';
+        import TaskItem from 'https://esm.sh/@tiptap/extension-task-item@2.2.3';
+        import Placeholder from 'https://esm.sh/@tiptap/extension-placeholder@2.2.3';
+
+        // --- 1. State Management ---
+
+        const useStore = create(
+            persist(
+                (set, get) => ({
+                    // Settings
+                    apiKey: '',
+                    apiEndpoint: 'https://api.openai.com/v1/chat/completions', // Default standard
+                    modelName: 'gpt-3.5-turbo',
+                    
+                    setSettings: (settings) => set(state => ({ ...state, ...settings })),
+                    
+                    // Data
+                    articles: [], 
+                    categories: ['默认', 'AI技术', '产品思维', '架构设计'],
+                    currentArticleId: null,
+                    
+                    // UI State
+                    sidebarOpen: true,
+                    toolPanelOpen: true,
+                    isLoading: false,
+                    loadingMessage: '',
+                    
+                    // Actions
+                    addArticle: (article) => set(state => ({ 
+                        articles: [article, ...state.articles],
+                        currentArticleId: article.id 
+                    })),
+                    updateArticle: (id, data) => set(state => ({
+                        articles: state.articles.map(a => a.id === id ? { ...a, ...data, updatedAt: new Date() } : a)
+                    })),
+                    deleteArticle: (id) => set(state => ({
+                        articles: state.articles.filter(a => a.id !== id),
+                        currentArticleId: state.currentArticleId === id ? null : state.currentArticleId
+                    })),
+                    setCurrentArticle: (id) => set({ currentArticleId: id }),
+                    toggleSidebar: () => set(state => ({ sidebarOpen: !state.sidebarOpen })),
+                    toggleToolPanel: () => set(state => ({ toolPanelOpen: !state.toolPanelOpen })),
+                    setLoading: (status, msg = '') => set({ isLoading: status, loadingMessage: msg }),
+                    addCategory: (cat) => set(state => {
+                        if(state.categories.includes(cat)) return state;
+                        return { categories: [...state.categories, cat] };
+                    })
+                }),
+                {
+                    name: 'formine-storage',
+                    storage: {
+                        getItem: async (name) => await get(name) || null,
+                        setItem: async (name, value) => await set(name, value),
+                        removeItem: async (name) => await del(name),
+                    },
+                }
+            )
+        );
+
+        // --- 2. Generic AI Service (Fetch based) ---
+
+        class AIService {
+            constructor(endpoint, apiKey, modelName) {
+                this.endpoint = endpoint;
+                this.apiKey = apiKey;
+                this.modelName = modelName;
+            }
+
+            async callLLM(messages) {
+                try {
+                    const response = await fetch(this.endpoint, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${this.apiKey}`
+                        },
+                        body: JSON.stringify({
+                            model: this.modelName,
+                            messages: messages,
+                            temperature: 0.7,
+                            max_tokens: 4000
+                        })
+                    });
+
+                    if (!response.ok) {
+                        const err = await response.text();
+                        throw new Error(`API Error: ${response.status} - ${err}`);
+                    }
+
+                    const data = await response.json();
+                    return data.choices[0].message.content;
+                } catch (error) {
+                    console.error("AI Service Error:", error);
+                    throw error;
+                }
+            }
+
+            cleanJsonString(str) {
+                // Remove Markdown code blocks if present
+                return str.replace(/```json/g, '').replace(/```/g, '').trim();
+            }
+
+            async analyzeContent(text) {
+                const systemPrompt = `你是一个资深的知识管理专家。请分析用户提供的文本（通常来自微信公众号文章），并返回严格的 JSON 格式结果。
+                
+                输出 JSON 结构要求：
+                {
+                    "title": "若文本无明显标题，请生成一个概括性标题",
+                    "summary": "200字以内的核心摘要",
+                    "category": "建议的分类（如：AI技术、健康、职场等）",
+                    "tags": ["标签1", "标签2", "标签3"],
+                    "clean_content": "清理广告、推广链接后的Markdown格式纯净文本"
+                }`;
+
+                const userPrompt = `请分析以下内容：\n${text.substring(0, 15000)}`;
+
+                const resultText = await this.callLLM([
+                    { role: "system", content: systemPrompt },
+                    { role: "user", content: userPrompt }
+                ]);
+
+                return JSON.parse(this.cleanJsonString(resultText));
+            }
+
+            async generateFlashcards(text) {
+                const systemPrompt = `基于内容生成5张学习闪卡。返回 JSON 数组格式：[{"front": "问题", "back": "答案"}]。不要包含任何额外文字。`;
+                
+                const resultText = await this.callLLM([
+                    { role: "system", content: systemPrompt },
+                    { role: "user", content: `内容：${text.substring(0, 5000)}` }
+                ]);
+
+                return JSON.parse(this.cleanJsonString(resultText));
+            }
+        }
+
+        // --- 3. UI Components ---
+
+        // 3.1 Sidebar Left (Navigation) - Same as before
+        const SidebarLeft = () => {
+            const { articles, categories, currentArticleId, setCurrentArticle, sidebarOpen } = useStore();
+            const [searchTerm, setSearchTerm] = useState('');
+            const [expandedCats, setExpandedCats] = useState(categories.reduce((acc, cat) => ({...acc, [cat]: true}), {}));
+
+            if (!sidebarOpen) return null;
+
+            const toggleCat = (cat) => setExpandedCats(prev => ({...prev, [cat]: !prev[cat]}));
+            const filteredArticles = articles.filter(a => a.title.toLowerCase().includes(searchTerm.toLowerCase()));
+
+            const grouped = categories.reduce((acc, cat) => {
+                acc[cat] = filteredArticles.filter(a => (a.category || '默认') === cat);
+                return acc;
+            }, {});
+            const uncategorized = filteredArticles.filter(a => !categories.includes(a.category || '默认'));
+            if (uncategorized.length > 0) grouped['其他'] = uncategorized;
+
+            return (
+                <div className="w-64 bg-gray-50 border-r border-gray-200 flex flex-col h-full flex-shrink-0 transition-all duration-300">
+                    <div className="p-4 border-b border-gray-200">
+                        <div className="flex items-center gap-2 mb-4">
+                            <div className="w-8 h-8 bg-black rounded-lg flex items-center justify-center text-white font-bold">F</div>
+                            <span className="font-bold text-lg tracking-tight">Formine</span>
+                        </div>
+                        <div className="relative">
+                            <Search className="w-4 h-4 absolute left-3 top-2.5 text-gray-400" />
+                            <input 
+                                type="text" placeholder="搜索文章..." 
+                                className="w-full pl-9 pr-3 py-2 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-black/10"
+                                value={searchTerm} onChange={e => setSearchTerm(e.target.value)}
+                            />
+                        </div>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-2">
+                        {Object.entries(grouped).map(([cat, arts]) => (
+                            <div key={cat} className="mb-2">
+                                <button onClick={() => toggleCat(cat)} className="w-full flex items-center justify-between p-2 text-xs font-semibold text-gray-500 hover:bg-gray-100 rounded uppercase tracking-wider">
+                                    <span>{cat}</span>
+                                    {expandedCats[cat] ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
+                                </button>
+                                {expandedCats[cat] && (
+                                    <div className="ml-2 mt-1 space-y-0.5 border-l border-gray-200 pl-2">
+                                        {arts.map(article => (
+                                            <button key={article.id} onClick={() => setCurrentArticle(article.id)}
+                                                className={`w-full text-left p-2 rounded-md text-sm truncate transition-colors ${currentArticleId === article.id ? 'bg-white shadow-sm border border-gray-200 font-medium text-black' : 'text-gray-600 hover:bg-gray-100'}`}>
+                                                {article.title || '无标题文档'}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        // 3.2 Editor Area - Same as before
+        const EditorArea = () => {
+            const { currentArticleId, articles, updateArticle, deleteArticle } = useStore();
+            const article = articles.find(a => a.id === currentArticleId);
+            
+            const editor = useEditor({
+                extensions: [StarterKit, TaskList, TaskItem.configure({ nested: true }), Placeholder.configure({ placeholder: '在此处开始写作...' })],
+                content: article?.content || '',
+                editorProps: { attributes: { class: 'prose prose-sm sm:prose lg:prose-lg xl:prose-xl mx-auto focus:outline-none' } },
+            }, [currentArticleId]);
+
+            useEffect(() => {
+                if (editor && article && editor.getHTML() !== article.content) {
+                    editor.commands.setContent(article.content);
+                }
+            }, [currentArticleId, article?.content, editor]);
+
+            const handleSave = () => { if(editor && currentArticleId) updateArticle(currentArticleId, { content: editor.getHTML() }); };
+
+            if (!article) return <div className="flex-1 flex flex-col items-center justify-center bg-white text-gray-400"><BookOpen size={48} className="mb-4 opacity-20" /><p>选择一篇文章或点击 + 导入</p></div>;
+
+            return (
+                <div className="flex-1 flex flex-col h-full bg-white relative">
+                    <div className="h-14 glass-panel flex items-center justify-between px-6 z-10 sticky top-0">
+                        <input value={article.title} onChange={(e) => updateArticle(article.id, { title: e.target.value })} className="text-lg font-bold bg-transparent focus:outline-none w-full" placeholder="文章标题" />
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs text-gray-400">更新于 {formatDistanceToNow(new Date(article.updatedAt), { addSuffix: true, locale: zhCN })}</span>
+                            <button onClick={handleSave} className="p-2 hover:bg-gray-100 rounded text-gray-600"><Save size={18} /></button>
+                            <button onClick={() => deleteArticle(article.id)} className="p-2 hover:bg-red-50 text-red-500 rounded"><Trash2 size={18} /></button>
+                        </div>
+                    </div>
+                    <div className="flex-1 overflow-y-auto px-8 py-8"><div className="max-w-3xl mx-auto"><EditorContent editor={editor} /></div></div>
+                </div>
+            );
+        };
+
+        // 3.3 Sidebar Right (AI Tools) - Updated to use AIService
+        const SidebarRight = () => {
+            const { toolPanelOpen, currentArticleId, articles, apiKey, apiEndpoint, modelName, setLoading, updateArticle, addCategory } = useStore();
+            const [activeTab, setActiveTab] = useState('summary');
+            const [flashcards, setFlashcards] = useState([]);
+            const article = articles.find(a => a.id === currentArticleId);
+
+            if (!toolPanelOpen) return null;
+
+            const handleAnalyze = async () => {
+                if (!apiKey || !apiEndpoint) return alert("请先在设置中配置 API 信息");
+                if (!article) return;
+
+                setLoading(true, "AI 正在深度阅读文章...");
+                try {
+                    const service = new AIService(apiEndpoint, apiKey, modelName);
+                    const textContent = article.content.replace(/<[^>]+>/g, ' '); 
+                    const result = await service.analyzeContent(textContent);
+                    
+                    updateArticle(article.id, {
+                        summary: result.summary,
+                        tags: result.tags,
+                        category: result.category
+                    });
+                    addCategory(result.category);
+                } catch (e) {
+                    alert("AI 分析失败: " + e.message);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            const handleGenFlashcards = async () => {
+                if (!apiKey) return alert("请先配置 API Key");
+                setLoading(true, "正在生成记忆卡片...");
+                try {
+                    const service = new AIService(apiEndpoint, apiKey, modelName);
+                    const textContent = article.content.replace(/<[^>]+>/g, ' '); 
+                    const cards = await service.generateFlashcards(textContent);
+                    setFlashcards(cards);
+                } catch(e) {
+                    alert("生成失败: " + e.message);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            if (!article) return <div className="w-80 bg-gray-50 border-l border-gray-200"></div>;
+
+            return (
+                <div className="w-80 bg-gray-50 border-l border-gray-200 flex flex-col h-full overflow-hidden flex-shrink-0">
+                    <div className="flex border-b border-gray-200 bg-white">
+                        <button onClick={() => setActiveTab('summary')} className={`flex-1 py-3 text-sm font-medium ${activeTab === 'summary' ? 'text-black border-b-2 border-black' : 'text-gray-500'}`}>智能分析</button>
+                        <button onClick={() => setActiveTab('flashcards')} className={`flex-1 py-3 text-sm font-medium ${activeTab === 'flashcards' ? 'text-black border-b-2 border-black' : 'text-gray-500'}`}>学习卡片</button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-4 space-y-6">
+                        {activeTab === 'summary' && (
+                            <>
+                                <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-100">
+                                    <h3 className="text-xs font-bold text-gray-400 uppercase mb-2">分类与标签</h3>
+                                    <div className="flex flex-wrap gap-2 mb-2">
+                                        <span className="px-2 py-1 bg-black text-white text-xs rounded">{article.category || '未分类'}</span>
+                                        {article.tags && article.tags.map(t => <span key={t} className="px-2 py-1 bg-gray-200 text-gray-700 text-xs rounded">#{t}</span>)}
+                                    </div>
+                                </div>
+                                <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-100">
+                                    <div className="flex justify-between items-center mb-2">
+                                        <h3 className="text-xs font-bold text-gray-400 uppercase">AI 摘要</h3>
+                                        <button onClick={handleAnalyze} className="text-xs text-blue-600 hover:underline flex items-center gap-1"><Sparkles size={12}/> {article.summary ? '重新分析' : '开始分析'}</button>
+                                    </div>
+                                    <p className="text-sm text-gray-700 leading-relaxed">{article.summary || "点击上方按钮让 AI 帮你快速阅读这篇文章。"}</p>
+                                </div>
+                            </>
+                        )}
+                        {activeTab === 'flashcards' && (
+                            <div className="space-y-4">
+                                {flashcards.length === 0 && (
+                                    <div className="text-center py-8">
+                                        <Brain className="w-12 h-12 text-gray-300 mx-auto mb-2" />
+                                        <button onClick={handleGenFlashcards} className="px-4 py-2 bg-black text-white rounded text-sm hover:bg-gray-800 transition">生成测试题</button>
+                                    </div>
+                                )}
+                                {flashcards.map((card, i) => (
+                                    <div key={i} className="bg-white p-4 rounded-lg shadow-sm border border-gray-200 group">
+                                        <div className="text-sm font-medium text-gray-900 mb-2">Q: {card.front}</div>
+                                        <div className="text-sm text-gray-600 pt-2 border-t border-dashed border-gray-200"><span className="text-xs text-gray-400 uppercase mr-2">A:</span>{card.back}</div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // 3.4 Import Modal - Updated to use AIService
+        const ImportModal = ({ isOpen, onClose }) => {
+            const { addArticle, apiKey, apiEndpoint, modelName, setLoading, addCategory } = useStore();
+            const [inputMode, setInputMode] = useState('text');
+            const [content, setContent] = useState('');
+            const [urls, setUrls] = useState('');
+
+            if (!isOpen) return null;
+
+            const handleImport = async () => {
+                if (inputMode === 'text' && !content.trim()) return;
+                onClose();
+                setLoading(true, "正在处理导入内容...");
+
+                const newArticle = {
+                    id: nanoid(),
+                    title: '新导入文章 ' + format(new Date(), 'MM-dd HH:mm'),
+                    content: '',
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                    category: '未分类',
+                    tags: [],
+                    summary: ''
+                };
+
+                try {
+                    if (inputMode === 'text') {
+                        newArticle.content = `<p>${content.replace(/\n/g, '<br/>')}</p>`;
+                        if (apiKey && apiEndpoint) {
+                            const service = new AIService(apiEndpoint, apiKey, modelName);
+                            const result = await service.analyzeContent(content);
+                            newArticle.title = result.title;
+                            newArticle.content = result.clean_content; 
+                            newArticle.summary = result.summary;
+                            newArticle.tags = result.tags;
+                            newArticle.category = result.category;
+                            addCategory(result.category);
+                        }
+                    } else {
+                        newArticle.content = `<p>已添加链接: ${urls}</p><blockquote>注意：请直接粘贴文章内容以获得 AI 分析。</blockquote>`;
+                    }
+                    addArticle(newArticle);
+                } catch (e) {
+                    console.error(e);
+                    alert("处理出错，已存为草稿");
+                    addArticle(newArticle); 
+                } finally {
+                    setLoading(false); setContent(''); setUrls('');
+                }
+            };
+
+            return (
+                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
+                        <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50">
+                            <h2 className="font-bold text-lg">导入内容</h2>
+                            <button onClick={onClose}><X size={20} className="text-gray-500"/></button>
+                        </div>
+                        <div className="flex border-b border-gray-200">
+                            <button onClick={() => setInputMode('text')} className={`flex-1 py-3 text-sm font-medium ${inputMode === 'text' ? 'bg-white text-black border-t-2 border-black' : 'bg-gray-50 text-gray-500'}`}>文本/剪贴板</button>
+                            <button onClick={() => setInputMode('url')} className={`flex-1 py-3 text-sm font-medium ${inputMode === 'url' ? 'bg-white text-black border-t-2 border-black' : 'bg-gray-50 text-gray-500'}`}>链接 (仅记录)</button>
+                        </div>
+                        <div className="p-6 flex-1 overflow-y-auto">
+                            {inputMode === 'text' ? (
+                                <textarea className="w-full h-64 p-4 border border-gray-200 rounded-lg focus:ring-2 focus:ring-black/10 focus:outline-none resize-none font-mono text-sm" placeholder="在此粘贴文章内容... (支持 Markdown 或纯文本)" value={content} onChange={e => setContent(e.target.value)}></textarea>
+                            ) : (
+                                <textarea className="w-full h-64 p-4 border border-gray-200 rounded-lg focus:ring-2 focus:ring-black/10 focus:outline-none resize-none font-mono text-sm" placeholder="粘贴URL，每行一个" value={urls} onChange={e => setUrls(e.target.value)}></textarea>
+                            )}
+                        </div>
+                        <div className="p-4 border-t border-gray-100 bg-gray-50 flex justify-end gap-3">
+                            <button onClick={onClose} className="px-4 py-2 text-gray-600 hover:bg-gray-200 rounded text-sm">取消</button>
+                            <button onClick={handleImport} className="px-6 py-2 bg-black text-white rounded text-sm hover:bg-gray-800 transition shadow-lg flex items-center gap-2"><Sparkles size={14}/> {apiKey ? 'AI 智能整理并导入' : '直接导入'}</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // 3.5 Settings Modal - Completely Redesigned for Generic API
+        const SettingsModal = ({ isOpen, onClose }) => {
+            const { apiKey, apiEndpoint, modelName, setSettings } = useStore();
+            const [localState, setLocalState] = useState({ apiKey: '', apiEndpoint: '', modelName: '' });
+
+            useEffect(() => {
+                if (isOpen) setLocalState({ apiKey, apiEndpoint, modelName });
+            }, [isOpen, apiKey, apiEndpoint, modelName]);
+
+            if (!isOpen) return null;
+
+            const save = () => {
+                setSettings(localState);
+                onClose();
+            };
+
+            return (
+                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center backdrop-blur-sm">
+                    <div className="bg-white p-6 rounded-xl w-96 shadow-xl">
+                        <h2 className="font-bold mb-4 flex items-center gap-2"><Server size={18}/> API 设置</h2>
+                        
+                        <div className="space-y-4">
+                            <div>
+                                <label className="block text-xs font-bold text-gray-500 mb-1 uppercase">API Endpoint (Base URL)</label>
+                                <input 
+                                    className="w-full border border-gray-300 p-2 rounded text-sm focus:ring-2 focus:ring-black/10 focus:outline-none" 
+                                    value={localState.apiEndpoint}
+                                    onChange={e => setLocalState({...localState, apiEndpoint: e.target.value})}
+                                    placeholder="https://api.openai.com/v1/chat/completions"
+                                />
+                                <p className="text-[10px] text-gray-400 mt-1">完整调用地址，需包含 /chat/completions</p>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-gray-500 mb-1 uppercase">Model Name</label>
+                                <input 
+                                    className="w-full border border-gray-300 p-2 rounded text-sm focus:ring-2 focus:ring-black/10 focus:outline-none" 
+                                    value={localState.modelName}
+                                    onChange={e => setLocalState({...localState, modelName: e.target.value})}
+                                    placeholder="gpt-3.5-turbo, deepseek-chat..."
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-gray-500 mb-1 uppercase">API Key</label>
+                                <input 
+                                    type="password" 
+                                    className="w-full border border-gray-300 p-2 rounded text-sm focus:ring-2 focus:ring-black/10 focus:outline-none" 
+                                    value={localState.apiKey}
+                                    onChange={e => setLocalState({...localState, apiKey: e.target.value})}
+                                    placeholder="sk-..."
+                                />
+                            </div>
+                        </div>
+
+                        <div className="mt-6 flex justify-end gap-2">
+                            <button onClick={onClose} className="px-4 py-2 text-gray-600 text-sm hover:bg-gray-100 rounded">取消</button>
+                            <button onClick={save} className="px-4 py-2 bg-black text-white rounded text-sm hover:bg-gray-800">保存配置</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- 4. Main App ---
+
+        const App = () => {
+            const { sidebarOpen, toolPanelOpen, isLoading, loadingMessage, toggleSidebar, toggleToolPanel } = useStore();
+            const [isImportOpen, setImportOpen] = useState(false);
+            const [isSettingsOpen, setSettingsOpen] = useState(false);
+
+            return (
+                <div className="flex h-screen w-full bg-white text-gray-900">
+                    <SidebarLeft />
+                    <div className="flex-1 flex flex-col min-w-0 bg-white">
+                        <div className="h-12 border-b border-gray-200 flex items-center justify-between px-4 bg-gray-50">
+                            <div className="flex items-center gap-2">
+                                <button onClick={toggleSidebar} className="p-1.5 hover:bg-gray-200 rounded text-gray-600"><Sidebar size={18} /></button>
+                                <div className="h-4 w-[1px] bg-gray-300 mx-1"></div>
+                                <button onClick={() => setImportOpen(true)} className="flex items-center gap-2 px-3 py-1.5 bg-black text-white text-xs rounded hover:bg-gray-800 transition"><Plus size={14}/> <span>导入文章</span></button>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button onClick={() => setSettingsOpen(true)} className="p-1.5 hover:bg-gray-200 rounded text-gray-600"><Settings size={18} /></button>
+                                <button onClick={toggleToolPanel} className="p-1.5 hover:bg-gray-200 rounded text-gray-600"><LayoutTemplate size={18} /></button>
+                            </div>
+                        </div>
+                        <div className="flex-1 overflow-hidden relative">
+                            <EditorArea />
+                            {isLoading && (
+                                <div className="absolute inset-0 bg-white/80 backdrop-blur-sm z-50 flex flex-col items-center justify-center">
+                                    <Loader2 className="animate-spin mb-4 text-black" size={40} />
+                                    <p className="text-sm font-medium text-gray-600 animate-pulse">{loadingMessage}</p>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                    <SidebarRight />
+                    <ImportModal isOpen={isImportOpen} onClose={() => setImportOpen(false)} />
+                    <SettingsModal isOpen={isSettingsOpen} onClose={() => setSettingsOpen(false)} />
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
